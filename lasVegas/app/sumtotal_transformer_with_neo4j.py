@@ -1,26 +1,45 @@
-import os
-import pandas as pd
 import logging
+import os
+from datetime import datetime
+import pandas as pd
+#import logging
 from neo4j import GraphDatabase
 from dotenv import load_dotenv
-from datetime import datetime
+#from datetime import datetime
 from typing import List, Dict
 
-# Configure logging
 log_directory = "logs"
 os.makedirs(log_directory, exist_ok=True)
 log_file = os.path.join(log_directory, f"transformation_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
 
-# Set up logging configuration
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler(log_file),
-        logging.StreamHandler()  # This will show logs in terminal too
-    ]
-)
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+# Remove all handlers associated with the logger object (to avoid duplicate logs)
+if logger.hasHandlers():
+    logger.handlers.clear()
+
+file_handler = logging.FileHandler(log_file)
+file_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+
+stream_handler = logging.StreamHandler()
+stream_handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+
+logger.addHandler(file_handler)
+logger.addHandler(stream_handler)
+
+# --- Add these lines to also attach handlers to the root logger ---
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.INFO)
+if root_logger.hasHandlers():
+    root_logger.handlers.clear()
+root_logger.addHandler(file_handler)
+root_logger.addHandler(stream_handler)
+# ------------------------------------------------------------------
+logger.setLevel(logging.DEBUG)
+file_handler.setLevel(logging.DEBUG)
+stream_handler.setLevel(logging.DEBUG)
+root_logger.setLevel(logging.DEBUG)
 
 # Define the main folder processing sequence
 FOLDER_SEQUENCE = [
@@ -64,7 +83,8 @@ def cleanup():
     
     # Close error logger connection
     ErrorLogger.close_connection()
-
+#original code
+'''
 def parse_case_statement(transformation_rule: str) -> dict:
     """Parse a CASE statement transformation rule from Neo4j into a Python dictionary of mappings and default."""
     if not transformation_rule or not isinstance(transformation_rule, str):
@@ -110,6 +130,76 @@ def parse_case_statement(transformation_rule: str) -> dict:
         # Check for ELSE clause
         if 'ELSE' in rule:
             else_value = rule.split('ELSE', 1)[1].split('END')[0].strip()
+    return {'mappings': mappings, 'default': else_value}'''
+# Updated parse_case_statement to handle duplicates and complex cases
+def parse_case_statement(transformation_rule: str) -> dict:
+    """Parse a CASE statement transformation rule from Neo4j into a Python dictionary of mappings and default.
+       If duplicate conditions are found, only the first is retained and others are flagged.
+    """
+    if not transformation_rule or not isinstance(transformation_rule, str):
+        return {}
+
+    # Clean up rule
+    rule = transformation_rule.strip()
+    if rule.upper().startswith('CASE'):
+        rule = rule[4:].strip()
+    if rule.upper().endswith('END'):
+        rule = rule[:-3].strip()
+
+    mappings = {}
+    duplicates = []
+    else_value = None
+
+    # Handle complex CASE statements with input_value references
+    if 'input_value' in rule:
+        parts = rule.split('WHEN')
+        for part in parts[1:]:  # Skip first empty part
+            if 'THEN' in part:
+                condition_part, value_part = part.split('THEN', 1)
+
+                # Extract condition
+                if "input_value = '" in condition_part:
+                    condition = condition_part.split("input_value = '")[1].split("'")[0]
+                elif 'input_value = "' in condition_part:
+                    condition = condition_part.split('input_value = "')[1].split('"')[0]
+                else:
+                    continue
+
+                # Extract value
+                value = value_part.split('WHEN')[0].split('ELSE')[0].strip()
+
+                # Preserve first match, flag duplicates
+                if condition not in mappings:
+                    mappings[condition] = value
+                else:
+                    duplicates.append(condition)
+
+        # Extract ELSE clause
+        if 'ELSE' in rule:
+            else_value = rule.split('ELSE', 1)[1].split('END')[0].strip()
+
+    else:
+        # Simple CASE parsing
+        parts = rule.strip().split('WHEN')
+        for part in parts[1:]:
+            if 'THEN' in part:
+                condition, value = part.split('THEN', 1)
+                condition = condition.strip()
+                value = value.split('ELSE', 1)[0].strip()
+
+                if condition not in mappings:
+                    mappings[condition] = value
+                else:
+                    duplicates.append(condition)
+
+        if 'ELSE' in rule:
+            else_value = rule.split('ELSE', 1)[1].split('END')[0].strip()
+
+    # Optional: print or log duplicates
+    if duplicates:
+        print(f"⚠️ Duplicate conditions detected: {set(duplicates)}")
+        print("These will be assigned to the first subject ID encountered.")
+
     return {'mappings': mappings, 'default': else_value}
 
 def apply_transformation_rule(value: str, transformation: dict) -> str:
